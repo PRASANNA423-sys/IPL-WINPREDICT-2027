@@ -378,6 +378,39 @@ def _save_snapshot(df, rows, ts_ist):
         pass
 
 
+def _parse_rss_score(rss_title):
+    """Extract a real score and batting team from an ESPN RSS title when match JSON is unavailable."""
+    text = str(rss_title or "")
+    pattern = re.compile(r"^(.*?)\s+(\d{1,3})/(\d{1,2})\s*(?:\*)?\s+(?:v|vs)\s+(.*?)\s+(\d{1,3})/(\d{1,2})\s*(?:\*)?", re.I)
+    match = pattern.match(text.strip())
+    if not match:
+        return {"batting_team": "", "bowling_team": "", "runs": None, "wickets": None,
+                "target": 0, "innings_number": 1}
+
+    team1, runs1, wk1, team2, runs2, wk2 = match.groups()
+    team1, team2 = team1.strip(), team2.strip()
+    star_pos = text.find("*")
+
+    if star_pos >= 0:
+        team2_pos = text.find(team2)
+        if 0 <= team2_pos < star_pos:
+            batting_team, bowling_team = team1, team2
+            runs, wickets = int(runs1), int(wk1)
+            target = int(runs2) + 1
+        else:
+            batting_team, bowling_team = team2, team1
+            runs, wickets = int(runs2), int(wk2)
+            target = int(runs1) + 1
+    else:
+        batting_team, bowling_team = team1, team2
+        runs, wickets = int(runs1), int(wk1)
+        target = int(runs2) + 1
+
+    return {"batting_team": batting_team, "bowling_team": bowling_team,
+            "runs": runs, "wickets": wickets, "target": target,
+            "innings_number": 2 if target else 1}
+
+
 def fetch_live_matches(live_bundle=None, max_workers=6):
     """Fetch live cricket matches from India network + compute 6-stack predictions.
 
@@ -421,24 +454,26 @@ def fetch_live_matches(live_bundle=None, max_workers=6):
             try:
                 row = fut.result()
             except Exception:
+                parsed = _parse_rss_score(title)
+                ball_limit = 120 if ("t20" in title.lower() or "twenty20" in title.lower()) else (300 if "odi" in title.lower() or "list a" in title.lower() else 0)
                 row = {
                     "match_id": mid,
                     "match": title,
                     "match_full": title,
                     "series": "",
-                    "format": "Cricket",
+                    "format": "T20" if ball_limit == 120 else ("ODI / List A" if ball_limit == 300 else "Cricket"),
                     "ground": "",
                     "match_status": "live",
                     "status_text": title,
-                    "batting_team": "",
-                    "bowling_team": "",
-                    "innings_number": 1,
-                    "runs": None,
-                    "wickets": None,
+                    "batting_team": parsed["batting_team"],
+                    "bowling_team": parsed["bowling_team"],
+                    "innings_number": parsed["innings_number"],
+                    "runs": parsed["runs"],
+                    "wickets": parsed["wickets"],
                     "overs": "",
-                    "balls": None,
-                    "ball_limit": 0,
-                    "target": 0,
+                    "balls": 0,
+                    "ball_limit": ball_limit,
+                    "target": parsed["target"],
                     "crr": None,
                     "rrr": None,
                     "projected_score": None,

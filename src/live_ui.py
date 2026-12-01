@@ -584,9 +584,7 @@ def render_live_scoreboard(key_prefix="live"):
         for i, r in enumerate(active[:3]):
             team = r.get("batting_team") or r.get("match", "Live")
             score = f"{team} {r['runs']}/{r['wickets']}"
-            detail = f"{r['overs']} ov"
-            if r.get("target"):
-                detail += f" • Target {r['target']}"
+            detail = f"{r['overs']} ov" if r.get("overs") else "Score from live feed"
             cols[i].metric(score, detail, r.get("status_text", "Live")[:38])
 
     scoreboard = []
