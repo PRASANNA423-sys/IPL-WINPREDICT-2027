@@ -1,0 +1,8 @@
+[build]
+  publish = "public"
+
+[[redirects]]
+  from = "/*"
+  to = "https://ipl-winpredict-2027-4bxamyupmyenjbv6gpwi3i.streamlit.app/:splat"
+  status = 302
+  force = true
