@@ -24,6 +24,7 @@ DEFAULT_LIVE_CONFIG = {
     "network": "India Network (ESPNcricinfo RSS + Match JSON)",
     "rss_url": "https://static.cricinfo.com/rss/livescores.xml",
     "match_json_url": "https://www.espncricinfo.com/ci/engine/match/{match_id}.json",
+    "espn_summary_url": "https://site.api.espn.com/apis/site/v2/sports/cricket/8048/summary?event={match_id}",
     "auto_save_snapshot": True,
 }
 
@@ -446,7 +447,7 @@ def fetch_live_matches(live_bundle=None, max_workers=6):
     rows = []
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         futs = {
-            pool.submit(_fetch_match_detail, mid, title, link, cfg["match_json_url"]): (mid, title, link)
+            pool.submit(_fetch_modern_summary, mid, cfg["espn_summary_url"], title, link): (mid, title, link)
             for mid, title, link in items
         }
         for fut in as_completed(futs):
@@ -454,32 +455,44 @@ def fetch_live_matches(live_bundle=None, max_workers=6):
             try:
                 row = fut.result()
             except Exception:
-                parsed = _parse_rss_score(title)
-                ball_limit = 120 if ("t20" in title.lower() or "twenty20" in title.lower()) else (300 if "odi" in title.lower() or "list a" in title.lower() else 0)
-                row = {
-                    "match_id": mid,
-                    "match": title,
-                    "match_full": title,
-                    "series": "",
-                    "format": "T20" if ball_limit == 120 else ("ODI / List A" if ball_limit == 300 else "Cricket"),
-                    "ground": "",
-                    "match_status": "live",
-                    "status_text": title,
-                    "batting_team": parsed["batting_team"],
-                    "bowling_team": parsed["bowling_team"],
-                    "innings_number": parsed["innings_number"],
-                    "runs": parsed["runs"],
-                    "wickets": parsed["wickets"],
-                    "overs": "",
-                    "balls": 0,
-                    "ball_limit": ball_limit,
-                    "target": parsed["target"],
-                    "crr": None,
-                    "rrr": None,
-                    "projected_score": None,
-                    "rss_title": title,
-                    "link": link,
-                }
+                try:
+                    row = _fetch_match_detail(mid, title, link, cfg["match_json_url"])
+                except Exception:
+                    parsed = _parse_rss_score(title)
+                    ball_limit = 120 if ("t20" in title.lower() or "twenty20" in title.lower()) else (300 if "odi" in title.lower() or "list a" in title.lower() else 0)
+                    row = {
+                        "match_id": mid,
+                        "match": title,
+                        "match_full": title,
+                        "series": "",
+                        "format": "T20" if ball_limit == 120 else ("ODI / List A" if ball_limit == 300 else "Cricket"),
+                        "ground": "",
+                        "match_status": "live",
+                        "status_text": title,
+                        "batting_team": parsed["batting_team"],
+                        "bowling_team": parsed["bowling_team"],
+                        "innings_number": parsed["innings_number"],
+                        "runs": parsed["runs"],
+                        "wickets": parsed["wickets"],
+                        "overs": "",
+                        "balls": 0,
+                        "ball_limit": ball_limit,
+                        "target": parsed["target"],
+                        "crr": None,
+                        "rrr": None,
+                        "projected_score": None,
+                        "rss_title": title,
+                        "link": link,
+                    }
+            live_status = str(row.get("match_status", "")).lower()
+            status_text = str(row.get("status_text", "")).lower()
+            scheduled = live_status in ("scheduled", "pre", "preview", "upcoming") or "scheduled" in status_text or "starts" in status_text
+            completed = (live_status in ("final", "complete", "completed", "finished", "result") or
+                         "won by" in status_text or "match abandoned" in status_text or
+                         status_text == "final")
+            genuinely_live = live_status in ("live", "in progress", "current") or "live" in live_status
+            if scheduled or completed or not genuinely_live:
+                continue
             row.update(_compute_6_stacks(row, live_bundle))
             rows.append(row)
 
@@ -515,3 +528,107 @@ def fetch_live_matches(live_bundle=None, max_workers=6):
         _save_snapshot(df, rows, now_ist)
 
     return df, rows, now_ist, None
+
+
+def _fetch_modern_summary(match_id, summary_url, rss_title, link):
+    """Fetch ESPN modern summary JSON and return a normalized live row."""
+    url = summary_url.format(match_id=match_id)
+    resp = requests.get(url, headers=HEADERS, timeout=12)
+    resp.raise_for_status()
+    data = resp.json()
+
+    header = data.get("header", {}) or {}
+    competition = (header.get("competitions") or [{}])[0]
+    status = competition.get("status", {}) or {}
+    status_text = status.get("type", {}).get("detail") or status.get("type", {}).get("description") or rss_title
+
+    competitors = competition.get("competitors") or []
+    if not competitors:
+        competitors = header.get("competitors") or []
+
+    names = {}
+    scores = {}
+    for team in competitors:
+        team_id = str(team.get("id") or team.get("team", {}).get("id") or "")
+        team_obj = team.get("team", {}) or {}
+        name = team_obj.get("abbreviation") or team_obj.get("shortName") or team_obj.get("displayName") or team.get("abbreviation") or team.get("name") or ""
+        names[team_id] = name
+        scores[team_id] = team.get("score")
+
+    competition_status = str(status.get("type", {}).get("name") or "").lower()
+    is_live = "in progress" in competition_status or "live" in competition_status
+
+    current = data.get("situation", {}) or {}
+    batting_team = ""
+    bowling_team = ""
+    runs = wickets = balls = ball_limit = target = None
+
+    innings = data.get("matchcards") or data.get("innings") or data.get("batting") or []
+    if isinstance(innings, dict):
+        innings = innings.get("items") or []
+    if innings:
+        batting_cards = [x for x in innings if str(x.get("headline", "")).lower() == "batting"]
+        inn = batting_cards[-1] if batting_cards else innings[0]
+        batting_team = inn.get("teamName") or ""
+        runs = _to_int(inn.get("runs") or inn.get("score") or inn.get("total"))
+        total_text = str(inn.get("total") or "")
+        wickets_match = re.search(r"(\d+)\s*wkts", total_text, re.I)
+        wickets = _to_int(wickets_match.group(1)) if wickets_match else _to_int(inn.get("wickets") or inn.get("outs") or inn.get("lost"))
+        overs_match = re.search(r"(\d+(?:\.\d+)?)\s*ovs", total_text, re.I)
+        overs_str = overs_match.group(1) if overs_match else str(inn.get("overs") or inn.get("oversText") or "")
+        balls = _overs_to_balls(overs_str)
+        ball_limit = _to_int(inn.get("ballLimit") or inn.get("ballsLimit") or inn.get("oversLimit"), 300 if "ODI" in rss_title.upper() or "LIST A" in rss_title.upper() else 120)
+
+    if batting_team and competitors:
+        for team in competitors:
+            team_obj = team.get("team", {}) or {}
+            name = team_obj.get("abbreviation") or team_obj.get("shortName") or team_obj.get("displayName") or ""
+            if name and name != batting_team:
+                bowling_team = name
+                break
+
+    if runs is None:
+        parsed = _parse_rss_score(rss_title)
+        batting_team = batting_team or parsed["batting_team"]
+        bowling_team = bowling_team or parsed["bowling_team"]
+        runs = parsed["runs"]
+        wickets = parsed["wickets"]
+        target = parsed["target"]
+
+    if target is None:
+        target = _to_int(current.get("target") or data.get("target"), 0)
+
+    crr = _to_float(current.get("runRate") or current.get("currentRunRate"))
+    rrr = _to_float(current.get("requiredRunRate") or current.get("requiredRunRateValue"))
+    overs_str = ""
+    if balls is not None:
+        overs_str = f"{balls // 6}.{balls % 6}" if balls >= 0 else ""
+
+    ball_limit = ball_limit or (300 if "ODI" in rss_title.upper() or "LIST A" in rss_title.upper() else 120)
+    if crr is None and runs is not None and balls:
+        crr = round(runs / (balls / 6), 2)
+
+    return {
+        "match_id": match_id,
+        "match": " vs ".join(v for v in names.values()) if names else rss_title,
+        "match_full": rss_title,
+        "series": header.get("season", {}).get("name") or "",
+        "format": "ODI / List A" if ball_limit == 300 else ("T20" if ball_limit == 120 else "Cricket"),
+        "ground": competition.get("venue", {}).get("fullName") or "",
+        "match_status": "live" if is_live else str(status.get("type", {}).get("name") or "current").lower(),
+        "status_text": status_text,
+        "batting_team": batting_team,
+        "bowling_team": bowling_team,
+        "innings_number": 2 if target else 1,
+        "runs": runs,
+        "wickets": wickets,
+        "overs": overs_str,
+        "balls": balls,
+        "ball_limit": ball_limit,
+        "target": target or 0,
+        "crr": crr,
+        "rrr": rrr,
+        "projected_score": None,
+        "rss_title": rss_title,
+        "link": link,
+    }
