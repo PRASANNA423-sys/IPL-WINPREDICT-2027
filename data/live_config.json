@@ -1,0 +1,8 @@
+{
+  "enabled": true,
+  "auto_refresh_seconds": 15,
+  "network": "India Network (ESPNcricinfo RSS + Match JSON)",
+  "rss_url": "https://static.cricinfo.com/rss/livescores.xml",
+  "match_json_url": "https://www.espncricinfo.com/ci/engine/match/{match_id}.json",
+  "auto_save_snapshot": true
+}

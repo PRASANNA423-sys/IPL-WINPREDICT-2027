@@ -1,0 +1,25 @@
+# Python environments and caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+
+# Streamlit/runtime state
+.streamlit/secrets.toml
+
+# Generated/live runtime outputs
+data/processed/live_history.csv
+data/processed/live_snapshot.csv
+data/processed/live_snapshot.json
+
+# IDE and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Logs and temporary files
+*.log
+*.tmp
